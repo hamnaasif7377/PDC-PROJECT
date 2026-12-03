@@ -4,6 +4,7 @@
 #include "graph.hpp"
 #include "seq_bfs.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,17 +15,18 @@
 
 struct Args {
     std::string mode = "mpi1d", dir = "td", exchange = "list", reorder = "none", sched = "static";
-    std::string graph, csv, label;
-    int scale = 12, ef = 16, roots = 4, threads = 1, R = 0, C = 0, root = -1;
+    std::string td_variant = "orig", graph, csv, label;
+    int scale = 12, ef = 16, roots = 4, threads = 1, R = 0, C = 0, root = -1, reps = 3;
     bool validate = false, print_levels = false;
     uint64_t seed = 1;
 };
 
 static void usage() {
-    puts("usage: pdc_bfs [--mode seq|mpi1d|mpi2d] [--dir td|bu|hybrid] [--exchange list|bitmap]\n"
-         "               [--reorder none|zero|full] [--scale S] [--ef 16] [--roots N] [--root V]\n"
-         "               [--threads T] [--sched static|dynamic] [--grid RxC] [--graph file]\n"
-         "               [--validate] [--print-levels] [--csv out.csv] [--label text] [--seed K]");
+    puts("usage: pdc_bfs [--mode seq|seqhybrid|mpi1d|mpi2d] [--dir td|bu|hybrid] [--exchange list|bitmap]\n"
+         "               [--td-variant orig|opt] [--reorder none|zero|full] [--scale S] [--ef 16]\n"
+         "               [--roots N] [--root V] [--threads T] [--reps R] [--sched static|dynamic]\n"
+         "               [--grid RxC] [--graph file] [--validate] [--print-levels] [--csv out.csv]\n"
+         "               [--label text] [--seed K]");
 }
 
 static Args parse(int argc, char** argv) {
@@ -35,6 +37,7 @@ static Args parse(int argc, char** argv) {
         if (k == "--mode") a.mode = val();
         else if (k == "--dir") a.dir = val();
         else if (k == "--exchange") a.exchange = val();
+        else if (k == "--td-variant") a.td_variant = val();
         else if (k == "--reorder") a.reorder = val();
         else if (k == "--sched") a.sched = val();
         else if (k == "--graph") a.graph = val();
@@ -45,6 +48,7 @@ static Args parse(int argc, char** argv) {
         else if (k == "--roots") a.roots = atoi(val().c_str());
         else if (k == "--root") a.root = atoi(val().c_str());
         else if (k == "--threads") a.threads = atoi(val().c_str());
+        else if (k == "--reps") a.reps = atoi(val().c_str());
         else if (k == "--seed") a.seed = strtoull(val().c_str(), 0, 10);
         else if (k == "--grid") { std::string s = val(); sscanf(s.c_str(), "%dx%d", &a.R, &a.C); }
         else if (k == "--validate") a.validate = true;
@@ -54,14 +58,41 @@ static Args parse(int argc, char** argv) {
     return a;
 }
 
+static void summarize(const std::vector<double>& v, double& med, double& mn, double& sd) {
+    std::vector<double> s = v;
+    std::sort(s.begin(), s.end());
+    const size_t n = s.size();
+    med = (n % 2) ? s[n / 2] : 0.5 * (s[n / 2 - 1] + s[n / 2]);
+    mn = s.front();
+    double mean = 0.0;
+    for (double x : s) mean += x;
+    mean /= (double)n;
+    double var = 0.0;
+    for (double x : s) var += (x - mean) * (x - mean);
+    sd = std::sqrt(var / (double)n);
+}
+
 int main(int argc, char** argv) {
     int prov; MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &prov);
     int me, p; MPI_Comm_rank(MPI_COMM_WORLD, &me); MPI_Comm_size(MPI_COMM_WORLD, &p);
     Args a = parse(argc, argv);
+    if (me == 0 && prov < MPI_THREAD_FUNNELED)
+        fprintf(stderr, "warning: MPI thread level %d is below MPI_THREAD_FUNNELED (%d)\n", prov, (int)MPI_THREAD_FUNNELED);
+    const bool valid_mode = a.mode == "seq" || a.mode == "seqhybrid" ||
+                            a.mode == "mpi1d" || a.mode == "mpi2d";
+    const bool valid_dir = a.dir == "td" || a.dir == "bu" || a.dir == "hybrid";
+    const bool valid_exchange = a.exchange == "list" || a.exchange == "bitmap";
+    const bool valid_sched = a.sched == "static" || a.sched == "dynamic";
+    const bool valid_td_variant = a.td_variant == "orig" || a.td_variant == "opt";
+    if (!valid_mode || !valid_dir || !valid_exchange || !valid_sched || !valid_td_variant || a.reps < 1) {
+        if (me == 0) usage();
+        MPI_Finalize();
+        return 2;
+    }
     omp_set_num_threads(a.threads);
     omp_set_schedule(a.sched == "dynamic" ? omp_sched_dynamic : omp_sched_static, a.sched == "dynamic" ? 64 : 0);
-    const bool seq = (a.mode == "seq");
-    if (seq && p != 1) { if (me == 0) puts("mode seq needs exactly 1 rank"); MPI_Finalize(); return 2; }
+    const bool seqlike = (a.mode == "seq" || a.mode == "seqhybrid");
+    if (seqlike && p != 1) { if (me == 0) puts("mode seq/seqhybrid needs exactly 1 rank"); MPI_Finalize(); return 2; }
     if (a.mode == "mpi2d") {
         if (a.R == 0) { a.R = 1; a.C = p; }
         if (a.R * a.C != p) { if (me == 0) puts("grid RxC must equal number of ranks"); MPI_Finalize(); return 2; }
@@ -71,7 +102,7 @@ int main(int argc, char** argv) {
     // ---- graph (identical on every rank) ----
     double t0 = MPI_Wtime();
     Graph g0 = a.graph.empty() ? gen_kronecker(a.scale, a.ef, a.seed) : load_edge_list(a.graph);
-    Reordered R = reorder_graph(g0, a.reorder, seq ? 1 : p);
+    Reordered R = reorder_graph(g0, a.reorder, seqlike ? 1 : p);
     const Graph& g = R.g;
     double t_graph = MPI_Wtime() - t0;
     if (me == 0)
@@ -81,21 +112,34 @@ int main(int argc, char** argv) {
 
     // ---- roots (original ids, degree>0), deterministic ----
     std::vector<int> roots;
-    if (a.root >= 0) roots.push_back(a.root);
-    else {
+    if (a.root >= 0) {
+        if (a.root >= g0.n) {
+            if (me == 0) printf("--root %d is out of range [0,%d)\n", a.root, g0.n);
+            MPI_Finalize();
+            return 2;
+        }
+        roots.push_back(a.root);
+    } else {
+        std::vector<int> pool;
+        pool.reserve(g0.n);
+        for (int v = 0; v < g0.n; v++) if (g0.deg(v) > 0) pool.push_back(v);
+        int want = std::min(a.roots, (int)pool.size());
+        if (want < 0) want = 0;
         uint64_t s = a.seed * 7919 + 13;
-        while ((int)roots.size() < a.roots) {
+        for (int i = 0; i < want; i++) {
             s = s * 6364136223846793005ULL + 1442695040888963407ULL;
-            int v = (int)((s >> 33) % (uint64_t)g0.n);
-            if (g0.deg(v) > 0) roots.push_back(v);
+            size_t j = (size_t)i + (size_t)((s >> 33) % (uint64_t)(pool.size() - i));
+            std::swap(pool[i], pool[j]);
+            roots.push_back(pool[i]);
         }
     }
 
-    BfsOpts o; o.dir = a.dir; o.exchange = a.exchange;
+    BfsOpts o; o.dir = a.dir; o.exchange = a.exchange; o.td_variant = a.td_variant;
     Grid2D G2;
     if (a.mode == "mpi2d") setup_2d(g, MPI_COMM_WORLD, a.R, a.C, G2);
 
     std::vector<double> times; double bytes_sum = 0; long long lv = 0, tdl = 0, bul = 0; double edges_sum = 0;
+    int roots_done = 0;
     bool all_ok = true;
     const int blk = block_size(g.n, p);
     std::vector<int> parent_local, parent_g, level_g, pseq, lseq0, ref_levels;
@@ -108,18 +152,34 @@ int main(int argc, char** argv) {
     for (size_t ri = 0; ri < roots.size(); ri++) {
         int root0 = roots[ri], root = R.new_id[root0];
         if (root < 0) { if (me == 0) printf("root %d has no edges\n", root0); continue; }
+        auto run_bfs = [&](BfsStats& s) {
+            if (a.mode == "seq") seq_bfs(g, root, parent_g, level_g);
+            else if (a.mode == "seqhybrid")
+                seq_hybrid_bfs(g, root, parent_g, level_g, o.alpha, o.beta,
+                               &s.levels, &s.td_levels, &s.bu_levels);
+            else if (a.mode == "mpi1d") bfs_1d(g, root, MPI_COMM_WORLD, o, parent_local, s);
+            else bfs_2d(g, root, G2, parent_local, s);
+        };
+        BfsStats warm_st;
+        run_bfs(warm_st);
+
         BfsStats st;
-        MPI_Barrier(MPI_COMM_WORLD);
-        double ts = MPI_Wtime();
-        if (seq) seq_bfs(g, root, parent_g, level_g);
-        else if (a.mode == "mpi1d") bfs_1d(g, root, MPI_COMM_WORLD, o, parent_local, st);
-        else bfs_2d(g, root, G2, parent_local, st);
-        MPI_Barrier(MPI_COMM_WORLD);
-        double te = MPI_Wtime() - ts;
-        times.push_back(te);
+        std::vector<double> root_times;
+        for (int rep = 0; rep < a.reps; rep++) {
+            MPI_Barrier(MPI_COMM_WORLD);
+            double ts = MPI_Wtime();
+            run_bfs(st);
+            MPI_Barrier(MPI_COMM_WORLD);
+            double te = MPI_Wtime() - ts;
+            root_times.push_back(te);
+            times.push_back(te);
+        }
+        double rmed, rmin, rsd;
+        summarize(root_times, rmed, rmin, rsd);
+        roots_done++;
 
         // ---- gather parents (not timed) ----
-        if (!seq) {
+        if (!seqlike) {
             if (me == 0) parent_g.assign(g.n, -1);
             MPI_Gatherv(parent_local.data(), (int)parent_local.size(), MPI_INT, parent_g.data(), counts.data(), displs.data(), MPI_INT, 0, MPI_COMM_WORLD);
         }
@@ -140,29 +200,29 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (!ok) { printf("root %d: FAIL (%s)\n", root0, err.c_str()); all_ok = false; }
-                else printf("root %d: ok  time %.2f ms  levels %d  bytes_sent %.0f\n", root0, te * 1e3, st.levels, bsum);
+                else printf("root %d: ok  median %.2f ms  min %.2f ms  sd %.3f ms  levels %d  bytes_sent %.0f\n", root0, rmed * 1e3, rmin * 1e3, rsd * 1e3, st.levels, bsum);
                 if (a.print_levels && ok) {
                     printf("LEVELS:");
                     for (int v = 0; v < g0.n; v++) { int nv = R.new_id[v]; printf(" %d", nv < 0 ? -1 : level_g[nv]); }
                     printf("\n");
                 }
-            } else printf("root %d: time %.2f ms  levels %d  bytes_sent %.0f\n", root0, te * 1e3, st.levels, bsum);
+            } else printf("root %d: median %.2f ms  min %.2f ms  sd %.3f ms  levels %d  bytes_sent %.0f\n", root0, rmed * 1e3, rmin * 1e3, rsd * 1e3, st.levels, bsum);
         }
     }
     int ok_i = all_ok ? 1 : 0; MPI_Bcast(&ok_i, 1, MPI_INT, 0, MPI_COMM_WORLD);
 
     if (me == 0 && !times.empty()) {
-        std::vector<double> ts = times; std::sort(ts.begin(), ts.end());
-        double med = ts[ts.size() / 2], mn = ts[0];
-        double gteps = (edges_sum / times.size()) / med / 1e9;
-        double nr = (double)times.size();
-        printf("SUMMARY median %.3f ms  min %.3f ms  GTEPS %.4f  bytes/BFS %.0f  valid=%s\n", med * 1e3, mn * 1e3, gteps, bytes_sum / nr, a.validate ? (ok_i ? "yes" : "NO") : "not-checked");
+        double med, mn, sd;
+        summarize(times, med, mn, sd);
+        double gteps = (edges_sum / (double)roots_done) / med / 1e9;
+        double nr = (double)roots_done;
+        printf("SUMMARY median %.3f ms  min %.3f ms  sd %.3f ms  GTEPS %.4f  bytes/BFS %.0f  valid=%s\n", med * 1e3, mn * 1e3, sd * 1e3, gteps, bytes_sum / nr, a.validate ? (ok_i ? "yes" : "NO") : "not-checked");
         if (!a.csv.empty()) {
             bool fresh = !std::ifstream(a.csv).good();
             std::ofstream f(a.csv, std::ios::app);
-            if (fresh) f << "label,mode,dir,exchange,reorder,sched,scale,vertices,ranks,threads,grid,roots,median_ms,min_ms,gteps,bytes_per_bfs,levels,td_levels,bu_levels,valid\n";
-            f << a.label << ',' << a.mode << ',' << a.dir << ',' << a.exchange << ',' << a.reorder << ',' << a.sched << ',' << a.scale << ',' << g.n << ','
-              << p << ',' << a.threads << ',' << (a.mode == "mpi2d" ? std::to_string(a.R) + "x" + std::to_string(a.C) : "-") << ',' << times.size() << ','
+            if (fresh) f << "label,mode,dir,exchange,reorder,sched,td_variant,scale,vertices,ranks,threads,grid,roots,median_ms,min_ms,gteps,bytes_per_bfs,levels,td_levels,bu_levels,valid\n";
+            f << a.label << ',' << a.mode << ',' << a.dir << ',' << a.exchange << ',' << a.reorder << ',' << a.sched << ',' << a.td_variant << ',' << a.scale << ',' << g.n << ','
+              << p << ',' << a.threads << ',' << (a.mode == "mpi2d" ? std::to_string(a.R) + "x" + std::to_string(a.C) : "-") << ',' << roots_done << ','
               << med * 1e3 << ',' << mn * 1e3 << ',' << gteps << ',' << bytes_sum / nr << ',' << lv / nr << ',' << tdl / nr << ',' << bul / nr << ','
               << (a.validate ? (ok_i ? "yes" : "NO") : "not-checked") << '\n';
         }

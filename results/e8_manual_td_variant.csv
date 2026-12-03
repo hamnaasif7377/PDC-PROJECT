@@ -1,0 +1,9 @@
+baseline,label,mode,dir,td_variant,exchange,reorder,sched,scale,ranks,threads,median_ms,speedup_vs_orig,gteps,bytes_per_bfs
+e8_orig_t1,e8_orig_t1,mpi1d,td,orig,list,none,static,18,1,1,47.8266,1.0,0.0236223,0.0
+e8_orig_t1,e8_opt_t1,mpi1d,td,opt,list,none,static,18,1,1,23.4632,2.038366463227522,0.0481508,0.0
+e8_orig_t2,e8_orig_t2,mpi1d,td,orig,list,none,static,18,1,2,33.8216,1.0,0.0334038,0.0
+e8_orig_t2,e8_opt_t2,mpi1d,td,opt,list,none,static,18,1,2,17.7206,1.9086035461553217,0.0637546,0.0
+e8_orig_t4,e8_orig_t4,mpi1d,td,orig,list,none,static,18,1,4,34.3201,1.0,0.0329187,0.0
+e8_orig_t4,e8_opt_t4,mpi1d,td,opt,list,none,static,18,1,4,11.7826,2.9127781644119293,0.0958852,0.0
+e8_orig_np2,e8_orig_np2,mpi1d,td,orig,list,none,static,18,2,1,37.2901,1.0,0.0302968,9028940.0
+e8_orig_np2,e8_opt_np2,mpi1d,td,opt,list,none,static,18,2,1,23.5523,1.583289105522603,0.0479686,9028940.0

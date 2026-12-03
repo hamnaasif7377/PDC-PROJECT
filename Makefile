@@ -7,8 +7,8 @@ all: pdc_bfs
 pdc_bfs: $(SRC) src/graph.hpp src/seq_bfs.hpp src/bfs_mpi.hpp
 	$(CXX) $(CXXFLAGS) -o $@ $(SRC)
 
-test_validator: src/test_validator.cpp src/graph.cpp src/seq_bfs.cpp
-	$(CXX) $(CXXFLAGS) -o $@ src/test_validator.cpp src/graph.cpp src/seq_bfs.cpp
+test_validator: src/test_validator.cpp src/graph.cpp src/seq_bfs.cpp src/bfs_mpi.cpp
+	$(CXX) $(CXXFLAGS) -o $@ src/test_validator.cpp src/graph.cpp src/seq_bfs.cpp src/bfs_mpi.cpp
 
 test: pdc_bfs test_validator
 	./test_validator

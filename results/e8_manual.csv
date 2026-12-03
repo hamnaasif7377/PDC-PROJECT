@@ -1,0 +1,11 @@
+label,mode,dir,exchange,reorder,sched,td_variant,scale,vertices,ranks,threads,grid,roots,median_ms,min_ms,gteps,bytes_per_bfs,levels,td_levels,bu_levels,valid
+e8_orig_t1,mpi1d,td,list,none,static,orig,18,262144,1,1,-,8,47.8266,45.1942,0.0236223,0,8,8,0,yes
+e8_orig_t2,mpi1d,td,list,none,static,orig,18,262144,1,2,-,8,33.8216,30.062,0.0334038,0,8,8,0,yes
+e8_orig_t4,mpi1d,td,list,none,static,orig,18,262144,1,4,-,8,34.3201,22.9593,0.0329187,0,8,8,0,yes
+e8_opt_t1,mpi1d,td,list,none,static,opt,18,262144,1,1,-,8,23.4632,21.9716,0.0481508,0,8,8,0,yes
+e8_opt_t2,mpi1d,td,list,none,static,opt,18,262144,1,2,-,8,17.7206,13.7657,0.0637546,0,8,8,0,yes
+e8_opt_t4,mpi1d,td,list,none,static,opt,18,262144,1,4,-,8,11.7826,9.49914,0.0958852,0,8,8,0,yes
+e8_orig_np2,mpi1d,td,list,none,static,orig,18,262144,2,1,-,8,37.2901,30.5558,0.0302968,9.02894e+06,8,8,0,yes
+e8_opt_np2,mpi1d,td,list,none,static,opt,18,262144,2,1,-,8,23.5523,19.418,0.0479686,9.02894e+06,8,8,0,yes
+e8_seq,seq,td,list,none,static,orig,18,262144,1,1,-,8,18.5569,17.0436,0.0608815,0,0,0,0,not-checked
+e8_seqhybrid,seqhybrid,td,list,none,static,orig,18,262144,1,1,-,8,11.4735,7.76157,0.0984683,0,8,4.75,3.25,yes

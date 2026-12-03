@@ -12,6 +12,7 @@
 struct BfsOpts {
     std::string dir = "td";        // td | bu | hybrid
     std::string exchange = "list"; // list | bitmap   (frontier exchange format in bottom-up)
+    std::string td_variant = "orig"; // orig | opt (top-down only)
     double alpha = 14.0, beta = 24.0; // Beamer switching parameters
 };
 
